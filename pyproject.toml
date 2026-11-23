@@ -1,0 +1,62 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "push-mimic"
+version = "0.1.0"
+description = "SuperMimic motion tracker with push-recovery training for the Dollhouse G1 on MJLab"
+requires-python = ">=3.11,<3.14"
+dependencies = [
+  "mjlab @ git+https://github.com/mujocolab/mjlab@dcdf6ce519abfd2ea45e9503ae6fb650b75bb869",
+  "dollhouse-robots @ git+https://github.com/DollhouseRobotics/robots@62aebbf1bb3f8b2518aceef45ed39e8b475744cb",
+  "miniverse-sdk==0.9.2",
+  "onnx>=1.17",
+  "onnxruntime>=1.22",
+  "huggingface-hub>=0.34",
+]
+
+[project.optional-dependencies]
+cu130 = ["torch>=2.14"]
+cpu = ["torch>=2.14"]
+
+[project.scripts]
+push-mimic-prepare-motions = "push_mimic.scripts.prepare_motions:main"
+push-mimic-train = "push_mimic.scripts.train_stage1:main"
+push-mimic-evaluate-push = "push_mimic.scripts.evaluate_push:main"
+push-mimic-evaluate-contact-quality = "push_mimic.scripts.evaluate_contact_quality:main"
+
+[project.entry-points."mjlab.tasks"]
+push_mimic = "push_mimic.tasks"
+
+[tool.uv]
+conflicts = [[{ extra = "cu130" }, { extra = "cpu" }]]
+
+[[tool.uv.index]]
+name = "pytorch-cu130"
+url = "https://download.pytorch.org/whl/cu130"
+explicit = true
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.uv.sources]
+torch = [
+  { index = "pytorch-cu130", extra = "cu130" },
+  { index = "pytorch-cpu", extra = "cpu" },
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/push_mimic"]
+
+[tool.hatch.metadata]
+allow-direct-references = true
+
+[tool.ruff]
+line-length = 100
+indent-width = 2
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
