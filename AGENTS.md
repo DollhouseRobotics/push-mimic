@@ -12,6 +12,30 @@ Implement only the work requested in the current task. Do not launch full
 training, provision paid compute or modify shared infrastructure without the
 required authorization and budget.
 
+## Training hosts
+
+Training speed depends on the host CPU as well as the GPU. Real collection is
+an eager Python loop that launches many small GPU operations per environment
+step, so a slow CPU leaves the GPU waiting.
+
+- For training, prefer single-GPU hosts with a fast desktop CPU, such as an
+  AMD Ryzen 7000 or 9000 series part (for example Ryzen 7 7800X3D or
+  Ryzen 9 7950X), when the offer costs no more than about 15% above the
+  cheapest suitable offer. Vast offers report `cpu_name`. Server and
+  workstation CPUs (EPYC, Xeon, Threadripper PRO) and Zen 2 Ryzen 3000 parts
+  are slower per thread.
+- Measured on RTX 5090 hosts with seed 1, as median seconds per update (Ryzen:
+  300-update timing runs, updates 60–300; EPYC: the 8,000-update training
+  runs, their latest 400 updates). Capture-point recipe: collection 0.127 on a
+  Ryzen 7 7800X3D against 0.222 on an EPYC 7R32, a whole update 0.473 against
+  0.578. Push-only recipe: collection 0.128 against 0.169 on an EPYC 9B14, a
+  whole update 0.463 against 0.507. World-model and critic phases cost the
+  same on all three hosts.
+- Contact-quality and push evaluations run in CPU worker processes and
+  benefit from many cores. A desktop Ryzen has 8 to 16 cores, so run long
+  evaluations on a many-core host or accept the longer wall time.
+- Record the host CPU with the GPU in every validation and run report.
+
 ## Architecture
 
 Depend on MJLab as an external, pinned dependency. Do not vendor or fork its
