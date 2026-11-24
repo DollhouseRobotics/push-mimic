@@ -107,6 +107,8 @@ full recipe there. `push-only` is the gpc-mjlab push-only ablation.
 
 ### Comparison protocol (2026-11-23)
 
+Results: [`results-2026-11-23.md`](results-2026-11-23.md).
+
 - Dataset `dollhouserobotics/dollhouse-g1-bones-15hrs-basic` at revision
   `940f7173`, prepared with `push-mimic-prepare-motions --datasets
   bones-15h-basic`. Prepared manifest sha256 should start `ca44ceb6`, as in
