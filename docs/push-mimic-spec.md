@@ -105,6 +105,16 @@ tracking-episode slide and touchdown costs (`push_track_*`).
 `touchdown` is gpc-mjlab ablation B ("slide + touchdown"), which matched the
 full recipe there. `push-only` is the gpc-mjlab push-only ablation.
 
+Re-anchoring (decided 2026-11-26): during the recovery window the held
+reference root follows the robot's horizontal position only and keeps its
+original heading (`push_follow_yaw=false`, the default). Following the
+robot's yaw as well made yaw tracking free during the window, and the first
+`capture-point` policy turned 80–120° away on backward pushes of 100 N and
+more. `push_follow_yaw=true` restores the old anchor; `push-mimic-evaluate-push`
+uses the value stored in each checkpoint's config (true for checkpoints
+trained before the flag existed), because the policy observes the held
+reference.
+
 ### Comparison protocol (2026-11-23)
 
 Results: [`results-2026-11-23.md`](results-2026-11-23.md).
