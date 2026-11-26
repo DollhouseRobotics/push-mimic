@@ -261,7 +261,7 @@ class RealEnv:
     s = self.state()[env_ids]
     if self.push is not None:
       stance = P.foot_lowest(self.kin(s)) < P.CONTACT_M
-      self.pstate[env_ids] = self.push.new_state(self.cmd.hold[env_ids], stance)
+      self.pstate[env_ids] = self.push.new_state(self.cmd.hold[env_ids], stance, P._yaw(s[:, 3:7]))
       self.ep_limit[env_ids] = self.push.episode_steps(self.pstate[env_ids], self.episode_steps)
     zero = torch.zeros(len(env_ids), self.joints.num, device=self.device)
     obs = self.observe(s, zero, env_ids)
@@ -316,9 +316,10 @@ class RealEnv:
     """``_step_outcome`` for a push environment: advances the event state and
     returns (terms, next event state, moved reference)."""
     robot_b = self.kin(s_next)
-    com, com_vel = self.push.mass(s_next, context)
+    w = self.push.weights
+    com, com_vel, *mom = self.push.mass(s_next, context, momentum=w.momentum > 0)
     p_next, push_terms, weight, window = P.advance(
-      pstate, s_next, robot_b, com, com_vel, ref_raw, planted, self.push.weights
+      pstate, s_next, robot_b, com, com_vel, ref_raw, planted, w, *mom
     )
     ref_next = P.held_reference(ref_raw, p_next)
     terms = R.tracking_reward(
@@ -465,6 +466,9 @@ class RealEnv:
       out["push_force"] = torch.stack((P.col(p, "fx"), P.col(p, "fy")), -1).norm(dim=-1)
       out["push_touchdowns"] = P.col(p, "touchdowns")
       out["push_stepped"] = P.col(p, "paid")
+      out["push_cell"] = P.col(p, "cell")
+      out["push_slide"] = P.col(p, "slide")
+      out["push_yaw_err"] = P.col(p, "yaw_err")
       ids = ids[~held]
     if len(ids):
       start = self.cmd.start_frame[ids]

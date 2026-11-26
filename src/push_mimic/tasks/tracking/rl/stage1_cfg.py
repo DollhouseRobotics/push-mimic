@@ -110,6 +110,13 @@ class Stage1Cfg:
   push_capture_weight: float = 10.0
   push_tilt_weight: float = 10.0
   push_heading_weight: float = 0.0  # recovery-window heading cost; 0 = off
+  push_cp_margin_weight: float = 0.0  # dense capture-point margin reward after the push; 0 = off
+  push_momentum_weight: float = 0.0  # window centroidal angular momentum cost; 0 = off
+  push_tilt_deadband_deg: float = 15.0  # tilt cost deadband (anchor_ori keeps 15)
+  # "survival": raise the force cap while pushes near it survive (push_success_gate).
+  # "clean": success-guided sampling of force x direction x duration cells up to
+  # push_force_max, graded on clean recovery (Stage1.CLEAN_*, Stage1.SGS_*).
+  push_curriculum: str = "survival"
   push_settle_weight: float = 1.0
   push_touchdown_weight: float = 5.0
   push_slide_weight: float = 1.2  # push episodes (replay calibration, push-recovery doc)
@@ -139,6 +146,9 @@ class Stage1Cfg:
       capture=self.push_capture_weight,
       tilt=self.push_tilt_weight,
       heading=self.push_heading_weight,
+      cp_margin=self.push_cp_margin_weight,
+      momentum=self.push_momentum_weight,
+      tilt_deadband_deg=self.push_tilt_deadband_deg,
       settle=self.push_settle_weight,
       touchdown=self.push_touchdown_weight,
       slide_push=self.push_slide_weight,

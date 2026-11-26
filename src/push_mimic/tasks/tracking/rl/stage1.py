@@ -164,6 +164,10 @@ class Stage1Trainer:
       )
       if len(self.push.standing) == 0:
         raise ValueError("no standing reference frames for push episodes")
+      if cfg.push_curriculum == "clean":
+        self.cell_hist = [[] for _ in range(self.push.enable_cells(cfg.push_force_max))]
+      elif cfg.push_curriculum != "survival":
+        raise ValueError(f"unknown push_curriculum {cfg.push_curriculum!r}")
     # cuda_graphs: encoder features, rewards and reset-time set_const replay
     # from CUDA graphs, bitwise equal to eager.
     self.train_env = RealEnv(
@@ -444,9 +448,10 @@ class Stage1Trainer:
       p_fail = R.soft_failure(s_next, ref_next)
     else:
       bodies = self.kin(s_next)
-      com, com_vel = self.push.mass(s_next, ctx)
+      w = self.push.weights
+      com, com_vel, *mom = self.push.mass(s_next, ctx, momentum=w.momentum > 0)
       p_next, push_terms, weight, window = P.advance(
-        p, s_next, bodies, com, com_vel, ref_next, planted, self.push.weights
+        p, s_next, bodies, com, com_vel, ref_next, planted, w, *mom
       )
       ref_next = P.held_reference(ref_next, p_next)
       r = self.reward_terms(s_next, ref_next, action, prev, weight, window)["total"]
@@ -549,6 +554,10 @@ class Stage1Trainer:
         "push/reward_capture": t["push_capture"].sum() / n_win,
         "push/reward_tilt": t["push_tilt"].sum() / n_win,
         "push/reward_heading": t["push_heading"].sum() / n_win,
+        "push/reward_cp_margin": t["push_cp_margin"].sum() / n_win,
+        "push/reward_momentum": t["push_momentum"].sum() / n_win,
+        "push/window_cp_margin_raw": (t["cp_margin_raw"] * win).sum() / n_win,
+        "push/window_ang_mom2": (t["ang_mom2"] * win).sum() / n_win,
         "push/reward_settle": t["push_settle"].sum() / n_win,
         "push/reward_touchdown": (t["touchdown"] * held).sum() / n_held,
         "push/reward_foot_slide": (t["foot_slide"] * held).sum() / n_held,
@@ -572,11 +581,54 @@ class Stage1Trainer:
       self._record_samples("push/episode_stepped", ep["push_stepped"])
       self.push_stats["success"].append(1 - ep["push_failed"])
       self.push_stats["force"].append(ep["push_force"])
+      clean = (
+        (ep["push_failed"] < 0.5)
+        & (ep["push_touchdowns"] <= self.CLEAN_TOUCHDOWNS)
+        & (ep["push_slide"] < self.CLEAN_SLIDE_M)
+        & (ep["push_yaw_err"] < self.CLEAN_YAW_RAD)
+      ).float()
+      self._record_samples("push/episode_clean", clean)
+      self._record_samples("push/episode_slide_m", ep["push_slide"])
+      self._record_samples("push/episode_yaw_err_rad", ep["push_yaw_err"])
+      if self.push.cell_prob is not None:
+        self.push_stats.setdefault("cell", []).append(ep["push_cell"])
+        self.push_stats.setdefault("clean", []).append(clean)
+
+  # Clean recovery: no fall, at most two window touchdowns, under 5 cm of
+  # planted-foot slide in the window and the pelvis within 15 degrees of the
+  # held heading when the episode ends.
+  CLEAN_TOUCHDOWNS, CLEAN_SLIDE_M, CLEAN_YAW_RAD = 2, 0.05, math.radians(15.0)
+  # Success-guided sampling (SGS, arXiv 2610.12465): each cell keeps its last
+  # SGS_HISTORY clean outcomes; weight (p+e)^(k t) (1-p+e)^(k (1-t)) sampled by
+  # softmax(log w / T). Unvisited cells count as p = t.
+  SGS_TARGET, SGS_KAPPA, SGS_TEMP, SGS_HISTORY, SGS_EPS = 0.66, 5.0, 2.0, 25, 0.05
+
+  def _update_cells(self) -> dict[str, float]:
+    cells = self.push_stats.pop("cell", [])
+    clean = self.push_stats.pop("clean", [])
+    if cells:
+      for c, ok in zip(torch.cat(cells).long().tolist(), torch.cat(clean).tolist(), strict=True):
+        if c >= 0:
+          h = self.cell_hist[c]
+          h.append(ok)
+          del h[: -self.SGS_HISTORY]
+    t, k, e = self.SGS_TARGET, self.SGS_KAPPA, self.SGS_EPS
+    p = torch.tensor([sum(h) / len(h) if h else t for h in self.cell_hist], dtype=torch.float64)
+    logw = k * t * torch.log(p + e) + k * (1 - t) * torch.log(1 - p + e)
+    prob = torch.softmax(logw / self.SGS_TEMP, 0)
+    self.push.cell_prob = prob.float().to(self.device)
+    seen = [h for h in self.cell_hist if h]
+    return {
+      "push/cells_visited": float(len(seen)),
+      "push/cell_clean_mean": float(sum(sum(h) / len(h) for h in seen) / max(len(seen), 1)),
+      "push/cell_prob_max": float(prob.max()),
+    }
 
   def update_push_curriculum(self) -> dict[str, float]:
     """Share ramps from ``push_share_start`` to ``push_share`` after
-    ``push_start``; the force range widens by ``push_force_step`` while pushes
-    near the current maximum succeed at least ``push_success_gate``."""
+    ``push_start``. ``survival``: the force range widens by ``push_force_step``
+    while pushes near the current maximum succeed at least
+    ``push_success_gate``. ``clean``: cells are resampled by clean recovery."""
     cfg, push = self.cfg, self.push
     if self.iteration < cfg.push_start:
       push.share = 0.0
@@ -584,6 +636,14 @@ class Stage1Trainer:
       x = min(1.0, (self.iteration - cfg.push_start) / max(cfg.push_share_ramp, 1))
       push.share = cfg.push_share_start + x * (cfg.push_share - cfg.push_share_start)
     out = {}
+    if push.cell_prob is not None:
+      out = self._update_cells()
+      if self.iteration % cfg.log_interval == 0 and self.push_stats["success"]:
+        out["push/success_rate"] = float(torch.cat(self.push_stats["success"]).mean())
+        self.push_stats = {"success": [], "force": []}
+      out["push/force_max"] = push.force_max
+      out["push/share_target"] = push.share
+      return out
     if self.iteration % cfg.log_interval == 0 and self.push_stats["success"]:
       ok = torch.cat(self.push_stats["success"])
       force = torch.cat(self.push_stats["force"])
@@ -1326,6 +1386,7 @@ class Stage1Trainer:
       "probe_rng": self.probe_rng.get_state() if hasattr(self, "probe_rng") else None,
       "optim_rng": getattr(self, "optim_rng", {}),
       "push_force_max": self.push.force_max if self.push is not None else None,
+      "push_cell_hist": getattr(self, "cell_hist", None),
     }
 
   def load_resumable(self, state: dict) -> None:
@@ -1337,6 +1398,9 @@ class Stage1Trainer:
     self.optim_rng = state.get("optim_rng", {})
     if self.push is not None and state.get("push_force_max") is not None:
       self.push.force_max = state["push_force_max"]
+    if getattr(self, "cell_hist", None) is not None and state.get("push_cell_hist") is not None:
+      self.cell_hist = state["push_cell_hist"]
+      self._update_cells()
     if state.get("probe_rng") is not None:
       self.probe_rng.set_state(state["probe_rng"].cpu())
     self.world.load_state_dict(state["world"])

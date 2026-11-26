@@ -131,6 +131,37 @@ off the cost equals one step of maximum tracking reward (5), which gives
 w ≈ 18, rounded to 20. At w = 20 that policy would pay 0.22 per window step on
 average and at most 2.9.
 
+Survey ablations (experiments, 2026-11-26): the ablations from the
+[push-recovery methods survey](https://ampcode.com/artifacts/push-recovery-methods-survey-31fcbac6-42a3-4f3f-b7a3-70be806320f1).
+Each runs as `--recipe capture-point --set seed=1 ...` with one added term,
+and with defaults every recipe is unchanged; the 250 N yaw replay of the
+heading-fix policy was identical to the code before the terms. The actor gets
+no heading-error input (the survey's first ablation), because the real robot
+has no global heading.
+
+- Dense capture-point margin, `push_cp_margin_weight=1.7`: after the push
+  ends, on window steps with a stance foot, w · exp(−relu(0.02 − m)² / 0.05²),
+  where m is the signed distance of ξ inside the stance support polygon.
+- Angular momentum, `push_momentum_weight=0.1`: −w · |L_G|² per window step,
+  with L_G the centroidal angular momentum from body masses and inertias
+  (`MassModel.forward(momentum=True)`; it matches MuJoCo `subtree_angmom` to
+  1e-6).
+- Tilt deadband 5°, `push_tilt_deadband_deg=5` (default 15).
+- Clean-recovery curriculum, `push_curriculum="clean" push_force_max=300`:
+  success-guided sampling (arXiv 2610.12465) over 25 N force bins × 8
+  heading-relative directions × 3 duration bins, graded on clean recovery (no
+  fall, at most 2 touchdowns, slide under 5 cm, |yaw| under 15°), with target
+  t = 0.66, κ = 5, temperature 2, history 25 and ε = 0.05.
+
+Both weights come from a replay of the heading-fix `capture-point` policy,
+which was trained without the terms. It used the arms-down pose plus six
+standing poses, 50–250 N in four directions, 140 rollouts, none falling. Its
+tracking shortfall is 2.08 per window step, its margin deficit (1 − reward at
+w = 1) is 0.12 per window step, and its |L_G|² is 1.95. Each weight makes the
+term about 0.2 per window step, a tenth of the shortfall: 0.2 / 0.12 ≈ 1.7
+and 0.2 / 1.95 ≈ 0.1. At the 15° deadband that policy's tilt cost is under
+1e-4, so the 5° arm is the one that changes the objective.
+
 ### Comparison protocol (2026-11-23)
 
 Results: [`results-2026-11-23.md`](results-2026-11-23.md).

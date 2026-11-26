@@ -49,6 +49,10 @@ DEADBAND_RAD = R.DEADBAND_RAD
 ALLOWED_TOUCHDOWNS = 2  # capture step and one rejoin step per window
 SETTLE_S = 0.5
 PLANTED_LAG = 5
+CELL_FORCE_N = 25.0  # clean-recovery curriculum force bin
+CELL_DIRS = 8
+CELL_DURATIONS = ((5, 8), (9, 11), (12, 15))  # push steps: about 0.1, 0.2, 0.3 s
+CP_MARGIN_SIGMA_M = 0.05
 FALL_HEIGHT_M = 0.4  # inside the window only a fall ends the episode
 FALL_COS = (
   0.5  # torso tilt 60 degrees  # reference foot planted at the frame and this many frames earlier
@@ -77,6 +81,9 @@ _NAMES = (
   "contact_r",
   "touchdowns",  # touchdowns inside the recovery window
   "paid",  # step reward paid
+  "slide",  # planted-foot slide in the recovery window, m (curriculum outcome)
+  "yaw_err",  # |pelvis yaw - held reference yaw| at this state, rad (curriculum outcome)
+  "cell",  # clean-recovery curriculum cell of this push, -1 without cells
 )
 IDX = {n: i for i, n in enumerate(_NAMES)}
 P_DIM = len(_NAMES)
@@ -86,6 +93,8 @@ REWARD_TERMS = (
   "push_capture",
   "push_tilt",
   "push_heading",
+  "push_cp_margin",
+  "push_momentum",
   "push_settle",
   "touchdown",
   "foot_slide",
@@ -102,6 +111,10 @@ class PushWeights:
   capture: float = 10.0
   tilt: float = 10.0
   heading: float = 0.0  # 0: no heading cost (every recipe before 2026-11-26)
+  # Survey ablations (2026-11-26); 0 / 15 leave every recipe unchanged.
+  cp_margin: float = 0.0  # dense capture-point margin reward after the push
+  momentum: float = 0.0  # centroidal angular momentum cost in the window
+  tilt_deadband_deg: float = 15.0
   settle: float = 1.0
   touchdown: float = 5.0
   slide_push: float = 1.2
@@ -139,17 +152,56 @@ class PushSetup:
   start_steps: tuple[int, int] = (15, 50)  # push onset 0.3-1.0 s into the episode
   duration_steps: tuple[int, int] = (5, 15)  # 0.1-0.3 s
   settle_steps: int = 50  # episode continues 1 s after the window
+  # Clean-recovery curriculum (``enable_cells``): sampling probability per cell
+  # of force bin x heading-relative direction x duration bin.
+  cell_prob: torch.Tensor | None = None
 
-  def new_state(self, is_push: torch.Tensor, stance: torch.Tensor) -> torch.Tensor:
-    """Fresh event states (n, P_DIM) with sampled push schedules for ``is_push``."""
+  def enable_cells(self, force_cap: float) -> int:
+    """Cells over force_min..force_cap in ``CELL_FORCE_N`` bins, ``CELL_DIRS``
+    directions relative to the robot heading and ``CELL_DURATIONS`` step ranges;
+    uniform until the trainer sets ``cell_prob``. Returns the cell count."""
+    dev = self.standing.device
+    lo = torch.arange(self.force_min, force_cap - 1e-6, CELL_FORCE_N, device=dev)
+    nd, nt = CELL_DIRS, len(CELL_DURATIONS)
+    f, d, t = torch.meshgrid(
+      torch.arange(len(lo), device=dev),
+      torch.arange(nd, device=dev),
+      torch.arange(nt, device=dev),
+      indexing="ij",
+    )
+    self.cell_force = lo[f.reshape(-1)]
+    self.cell_dir = d.reshape(-1).float() * (2 * math.pi / nd)
+    self.cell_dur = torch.tensor(CELL_DURATIONS, device=dev)[t.reshape(-1)]
+    self.cell_prob = torch.full((len(self.cell_force),), 1.0 / len(self.cell_force), device=dev)
+    self.force_max = force_cap
+    return len(self.cell_force)
+
+  def new_state(
+    self, is_push: torch.Tensor, stance: torch.Tensor, heading: torch.Tensor | None = None
+  ) -> torch.Tensor:
+    """Fresh event states (n, P_DIM) with sampled push schedules for ``is_push``.
+    With cells, the direction is relative to ``heading`` (pelvis yaw, rad)."""
     n, dev = len(is_push), is_push.device
-    mag = self.force_min + torch.rand(n, device=dev) * max(self.force_max - self.force_min, 0.0)
-    ang = torch.rand(n, device=dev) * (2 * math.pi)
-    t0 = torch.randint(self.start_steps[0], self.start_steps[1] + 1, (n,), device=dev)
-    dur = torch.randint(self.duration_steps[0], self.duration_steps[1] + 1, (n,), device=dev)
+    cell = torch.full((n,), -1.0, device=dev)
+    if self.cell_prob is None:
+      mag = self.force_min + torch.rand(n, device=dev) * max(self.force_max - self.force_min, 0.0)
+      ang = torch.rand(n, device=dev) * (2 * math.pi)
+      t0 = torch.randint(self.start_steps[0], self.start_steps[1] + 1, (n,), device=dev)
+      dur = torch.randint(self.duration_steps[0], self.duration_steps[1] + 1, (n,), device=dev)
+    else:
+      c = torch.multinomial(self.cell_prob, n, replacement=True)
+      cell = c.float()
+      mag = self.cell_force[c] + torch.rand(n, device=dev) * CELL_FORCE_N
+      ang = self.cell_dir[c] + (torch.rand(n, device=dev) - 0.5) * (2 * math.pi / CELL_DIRS)
+      if heading is not None:
+        ang = ang + heading
+      t0 = torch.randint(self.start_steps[0], self.start_steps[1] + 1, (n,), device=dev)
+      lo, hi = self.cell_dur[c, 0], self.cell_dur[c, 1]
+      dur = lo + (torch.rand(n, device=dev) * (hi - lo + 1)).long().minimum(hi - lo)
     on = is_push.float()
     force = on[:, None] * mag[:, None] * torch.stack((ang.cos(), ang.sin()), -1)
-    return scheduled_state(force, t0, t0 + dur, stance, is_push)
+    p = scheduled_state(force, t0, t0 + dur, stance, is_push)
+    return _set(p, cell=torch.where(is_push, cell, torch.full_like(cell, -1.0)))
 
   def episode_steps(self, p: torch.Tensor, default: int) -> torch.Tensor:
     limit = col(p, "t1") + self.weights.window_steps + self.settle_steps
@@ -183,6 +235,7 @@ def scheduled_state(
     t1=t1.float(),
     contact_l=stance[:, 0].float(),
     contact_r=stance[:, 1].float(),
+    cell=torch.full((n,), -1.0, device=force_xy.device),
   )
 
 
@@ -278,8 +331,15 @@ class MassModel(torch.nn.Module):
     self.register_buffer("mass", torch.tensor(mj.body_mass[1:][mj.body_mass[1:] > 0]).float())
     ipos = [mj.body_ipos[mj.body(n).id] for n in bodies]
     self.register_buffer("ipos", torch.tensor(np.array(ipos)).float())
+    ids = [mj.body(n).id for n in bodies]
+    self.register_buffer("inertia", torch.tensor(np.array(mj.body_inertia[ids])).float())
+    self.register_buffer("iquat", torch.tensor(np.array(mj.body_iquat[ids])).float())
 
-  def forward(self, state: torch.Tensor, context: torch.Tensor | None = None):
+  def forward(
+    self, state: torch.Tensor, context: torch.Tensor | None = None, momentum: bool = False
+  ):
+    """(com, com_vel), and with ``momentum`` also the centroidal angular
+    momentum L_G = sum m (x - c) x (v - c_dot) + R I R^T w (kg m^2/s, world)."""
     b = self.kin(state)
     mass = self.mass.expand(*state.shape[:-1], -1)
     ipos = self.ipos.expand(*state.shape[:-1], -1, -1)
@@ -294,7 +354,13 @@ class MassModel(torch.nn.Module):
     x = b.pos + r
     v = b.lin_vel + K.cross(b.ang_vel, r)
     w = (mass / mass.sum(-1, keepdim=True))[..., None]
-    return (w * x).sum(-2), (w * v).sum(-2)
+    com, com_vel = (w * x).sum(-2), (w * v).sum(-2)
+    if not momentum:
+      return com, com_vel
+    orbital = mass[..., None] * K.cross(x - com[..., None, :], v - com_vel[..., None, :])
+    q = K.quat_mul(b.quat, self.iquat.expand_as(b.quat))
+    spin = K.quat_rotate(q, self.inertia * K.quat_rotate_inv(q, b.ang_vel))
+    return com, com_vel, (orbital + spin).sum(-2)
 
 
 def capture_point(com: torch.Tensor, com_vel: torch.Tensor) -> torch.Tensor:
@@ -380,6 +446,7 @@ def advance(
   ref_raw: torch.Tensor,
   planted: torch.Tensor,
   w: PushWeights,
+  ang_mom: torch.Tensor | None = None,
 ):
   """One step of the event state from pre-step ``p`` to post-step ``s_next``.
 
@@ -389,6 +456,8 @@ def advance(
   there (non-push episodes only charge touchdowns the reference lacks).
   Returns (next event state, unscaled reward terms with ``total``, leg/root
   tracking weight, recovery-window flag). Differentiable through ``s_next``.
+  ``ang_mom`` is the centroidal angular momentum of ``s_next``, needed only
+  when ``w.momentum`` is nonzero.
   """
   push = col(p, "push") > 0.5
   k = col(p, "k") + 1
@@ -462,7 +531,7 @@ def advance(
   # Upright and settling inside the window.
   gz = K.quat_to_matrix(s_next[:, 3:7])[:, 2, 2]  # pelvis z axis against the vertical
   tilt = torch.acos(gz.clamp(-1 + 1e-6, 1 - 1e-6))
-  tilt_cost = window.float() * torch.relu(tilt - DEADBAND_RAD).square()
+  tilt_cost = window.float() * torch.relu(tilt - math.radians(w.tilt_deadband_deg)).square()
   # Heading: pelvis yaw against the held reference's (its frame yaw plus the
   # anchor yaw), with the same deadband. A pelvis axis near vertical has no
   # heading; it costs nothing (the window's fall check handles it).
@@ -475,6 +544,14 @@ def advance(
     ref_dir[:, 0] * rob_dir[:, 1] - ref_dir[:, 1] * rob_dir[:, 0], (ref_dir * rob_dir).sum(-1)
   )
   heading_cost = (window & level).float() * torch.relu(yaw_err.abs() - DEADBAND_RAD).square()
+  # Dense capture-point margin after the push ends: xi inside the stance support.
+  after = window & (since_end > 0) & stance.any(-1)
+  cp_margin_r = after.float() * torch.exp(
+    -torch.relu(SUPPORT_MARGIN_M - margin).square() / CP_MARGIN_SIGMA_M**2
+  )
+  mom_cost = window.float() * (
+    ang_mom.square().sum(-1) if ang_mom is not None else torch.zeros_like(tilt)
+  )
   settle = window & (since_end > w.window_steps - round(SETTLE_S / DT))
   settle_r = settle.float() * torch.exp(-com_vel[:, :2].square().sum(-1) / 0.2**2)
 
@@ -483,6 +560,8 @@ def advance(
     "push_capture": w.capture * capture_r,
     "push_tilt": -w.tilt * tilt_cost,
     "push_heading": -w.heading * heading_cost,
+    "push_cp_margin": w.cp_margin * cp_margin_r,
+    "push_momentum": -w.momentum * mom_cost,
     "push_settle": w.settle * settle_r,
     "touchdown": -touchdown_cost,
     "foot_slide": -slide_w * slide,
@@ -498,8 +577,12 @@ def advance(
     "step_dist_m": torch.where(step_ok, dist2.detach().sqrt(), torch.zeros_like(dist2)).sum(-1),
     "tilt_rad": tilt.detach(),
     "heading_err_rad": yaw_err.detach().abs(),
+    "cp_margin_raw": cp_margin_r.detach(),
+    "ang_mom2": mom_cost.detach(),
   }
   air_next = torch.where(stance, torch.zeros_like(air), air + DT)
+  planted_now = (window[:, None] & stance & was).float()
+  slide_step = (planted_now * feet(bodies.lin_vel)[..., :2].detach().norm(dim=-1)).sum(-1)
   p = _set(
     p,
     k=k,
@@ -516,6 +599,8 @@ def advance(
     contact_r=stance[:, 1].float(),
     touchdowns=n_td + in_win.sum(-1),
     paid=torch.maximum(col(p, "paid"), paid_now.float()),
+    slide=col(p, "slide") + DT * slide_step,
+    yaw_err=yaw_err.detach().abs(),
   )
   if not (w.shaping and w.recovery_window):
     weight, window = torch.ones_like(weight), torch.zeros_like(window)
