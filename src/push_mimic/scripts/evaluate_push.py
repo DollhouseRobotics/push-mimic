@@ -140,7 +140,8 @@ def main() -> None:
       mass,
       cfg.action_clip,
       tuple(cfg.reference_offsets),
-      Stage1Cfg().push_weights(),
+      # Checkpoints from before push_follow_yaw existed were trained with it on.
+      Stage1Cfg(push_follow_yaw=state["cfg"].get("push_follow_yaw", True)).push_weights(),
     )
     results[label] = rows
     with (args.out / f"{label}_rollouts.jsonl").open("w") as f:

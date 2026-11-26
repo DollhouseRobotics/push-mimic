@@ -4,8 +4,8 @@ A share of training episodes start from a standing reference frame that the
 reference then holds, and receive one horizontal push on ``torso_link``. After
 the push the tracker gets one capture-point step target, an event reward when a
 foot lands after real air time, and anti-stutter costs; leg and root tracking
-step aside during the recovery window and the held reference follows the robot
-until the window ends.
+step aside during the recovery window and the held reference follows the robot's
+position (not its heading) until the window ends.
 
 Everything the reward needs is carried in a per-env event state ``pstate``
 (``P_DIM`` floats, layout ``IDX``) that real collection stores in replay.
@@ -107,6 +107,12 @@ class PushWeights:
   # deadband, window-only fall check, contact bonus off). Event terms keep their
   # weights and the reference still re-anchors during the window.
   recovery_window: bool = True
+  # True: the re-anchored reference also turns to the robot's heading, so yaw
+  # tracking costs nothing in the window and the robot can turn freely (the
+  # capture-point policy turned 80-120 degrees on backward pushes). False: the
+  # anchor follows the robot's position only and the reference keeps its
+  # heading.
+  follow_yaw: bool = False
 
 
 @dataclass
@@ -381,9 +387,10 @@ def advance(
   weight, window = timing(p, k, w.window_steps)
   since_end = k - t1
 
-  # Follow the robot with the held reference while the window lasts.
+  # Follow the robot's position (and with ``follow_yaw`` its heading) with the
+  # held reference while the window lasts.
   sd, rd = s_next.detach(), ref_raw.detach()
-  yaw = _yaw(sd[:, 3:7]) - _yaw(rd[:, 3:7])
+  yaw = _yaw(sd[:, 3:7]) - _yaw(rd[:, 3:7]) if w.follow_yaw else col(p, "ayaw")
   c, s = torch.cos(yaw), torch.sin(yaw)
   ax = sd[:, 0] - (c * rd[:, 0] - s * rd[:, 1])
   ay = sd[:, 1] - (s * rd[:, 0] + c * rd[:, 1])

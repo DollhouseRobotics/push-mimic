@@ -116,6 +116,7 @@ class Stage1Cfg:
   push_track_touchdown_weight: float = 0.5
   push_shaping: bool = True  # False: push-only ablation, baseline rewards and termination
   push_recovery_window: bool = True  # False: baseline tracking and termination in the window
+  push_follow_yaw: bool = False  # True: the re-anchored reference also takes the robot's yaw
 
   def steps_for_iteration(self, iteration: int) -> int:
     return int((iteration + 1) / self.utd + 1e-9) - int(iteration / self.utd + 1e-9)
@@ -143,6 +144,7 @@ class Stage1Cfg:
       touchdown_track=self.push_track_touchdown_weight,
       shaping=self.push_shaping,
       recovery_window=self.push_recovery_window,
+      follow_yaw=self.push_follow_yaw,
     )
 
   def to_dict(self) -> dict:
