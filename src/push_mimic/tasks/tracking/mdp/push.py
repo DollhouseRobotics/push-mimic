@@ -81,7 +81,15 @@ _NAMES = (
 IDX = {n: i for i, n in enumerate(_NAMES)}
 P_DIM = len(_NAMES)
 CRITIC_DIM = 23
-REWARD_TERMS = ("push_step", "push_capture", "push_tilt", "push_settle", "touchdown", "foot_slide")
+REWARD_TERMS = (
+  "push_step",
+  "push_capture",
+  "push_tilt",
+  "push_heading",
+  "push_settle",
+  "touchdown",
+  "foot_slide",
+)
 FORCE_SCALE = 100.0  # N per world-model input unit
 
 
@@ -93,6 +101,7 @@ class PushWeights:
   step: float = 20.0
   capture: float = 10.0
   tilt: float = 10.0
+  heading: float = 0.0  # 0: no heading cost (every recipe before 2026-11-26)
   settle: float = 1.0
   touchdown: float = 5.0
   slide_push: float = 1.2
@@ -454,6 +463,18 @@ def advance(
   gz = K.quat_to_matrix(s_next[:, 3:7])[:, 2, 2]  # pelvis z axis against the vertical
   tilt = torch.acos(gz.clamp(-1 + 1e-6, 1 - 1e-6))
   tilt_cost = window.float() * torch.relu(tilt - DEADBAND_RAD).square()
+  # Heading: pelvis yaw against the held reference's (its frame yaw plus the
+  # anchor yaw), with the same deadband. A pelvis axis near vertical has no
+  # heading; it costs nothing (the window's fall check handles it).
+  ref_yaw = _yaw(rd[:, 3:7]) + col(p, "ayaw")
+  ref_dir = torch.stack((torch.cos(ref_yaw), torch.sin(ref_yaw)), -1)
+  rob_dir = K.quat_to_matrix(s_next[:, 3:7])[:, :2, 0]
+  level = rob_dir.detach().norm(dim=-1) > 0.2
+  rob_dir = torch.where(level[:, None], rob_dir, ref_dir)
+  yaw_err = torch.atan2(
+    ref_dir[:, 0] * rob_dir[:, 1] - ref_dir[:, 1] * rob_dir[:, 0], (ref_dir * rob_dir).sum(-1)
+  )
+  heading_cost = (window & level).float() * torch.relu(yaw_err.abs() - DEADBAND_RAD).square()
   settle = window & (since_end > w.window_steps - round(SETTLE_S / DT))
   settle_r = settle.float() * torch.exp(-com_vel[:, :2].square().sum(-1) / 0.2**2)
 
@@ -461,6 +482,7 @@ def advance(
     "push_step": w.step * step_r.sum(-1),
     "push_capture": w.capture * capture_r,
     "push_tilt": -w.tilt * tilt_cost,
+    "push_heading": -w.heading * heading_cost,
     "push_settle": w.settle * settle_r,
     "touchdown": -touchdown_cost,
     "foot_slide": -slide_w * slide,
@@ -475,6 +497,7 @@ def advance(
     "step_paid": paid_now.float(),
     "step_dist_m": torch.where(step_ok, dist2.detach().sqrt(), torch.zeros_like(dist2)).sum(-1),
     "tilt_rad": tilt.detach(),
+    "heading_err_rad": yaw_err.detach().abs(),
   }
   air_next = torch.where(stance, torch.zeros_like(air), air + DT)
   p = _set(

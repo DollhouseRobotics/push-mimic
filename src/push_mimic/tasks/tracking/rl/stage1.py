@@ -548,6 +548,7 @@ class Stage1Trainer:
         "push/reward_step": t["push_step"].sum() / n_win,
         "push/reward_capture": t["push_capture"].sum() / n_win,
         "push/reward_tilt": t["push_tilt"].sum() / n_win,
+        "push/reward_heading": t["push_heading"].sum() / n_win,
         "push/reward_settle": t["push_settle"].sum() / n_win,
         "push/reward_touchdown": (t["touchdown"] * held).sum() / n_held,
         "push/reward_foot_slide": (t["foot_slide"] * held).sum() / n_held,
@@ -557,6 +558,7 @@ class Stage1Trainer:
         "real/foot_slide_speed2": (t["slide_speed2"] * track).sum() / track.sum().clamp_min(1),
         "push/foot_slide_speed2": (t["slide_speed2"] * held).sum() / n_held,
         "push/window_tilt_rad": (t["tilt_rad"] * win).sum() / n_win,
+        "push/window_heading_err_rad": (t["heading_err_rad"] * win).sum() / n_win,
         "push/steps_paid": t["step_paid"].sum(),
       }
     )

@@ -109,6 +109,7 @@ class Stage1Cfg:
   push_step_weight: float = 20.0  # event rewards, before reward_scale (tracking max 5/step)
   push_capture_weight: float = 10.0
   push_tilt_weight: float = 10.0
+  push_heading_weight: float = 0.0  # recovery-window heading cost; 0 = off
   push_settle_weight: float = 1.0
   push_touchdown_weight: float = 5.0
   push_slide_weight: float = 1.2  # push episodes (replay calibration, push-recovery doc)
@@ -137,6 +138,7 @@ class Stage1Cfg:
       step=self.push_step_weight,
       capture=self.push_capture_weight,
       tilt=self.push_tilt_weight,
+      heading=self.push_heading_weight,
       settle=self.push_settle_weight,
       touchdown=self.push_touchdown_weight,
       slide_push=self.push_slide_weight,

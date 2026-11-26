@@ -115,6 +115,22 @@ uses the value stored in each checkpoint's config (true for checkpoints
 trained before the flag existed), because the policy observes the held
 reference.
 
+Heading cost (experiment, 2026-11-26): `push_heading_weight` adds
+−w · relu(|Δψ| − 15°)² per step inside the recovery window, where Δψ is the
+pelvis yaw against the held reference's yaw (the tilt term's shape and
+deadband). The default 0 leaves every recipe unchanged; with 0, rollouts are
+byte-identical to the code before the term. It is tried as
+`--recipe capture-point --set push_heading_weight=20`. The weight comes from a
+replay of the heading-fix `capture-point` policy, which was trained without
+the term: the arms-down pose plus six standing poses, 50–250 N in four
+directions, 140 rollouts. In the window that policy averages 10° off, 60% of
+its rollouts never leave the deadband, and its cost at w = 1 is 0.011 per
+step against a tracking shortfall of 2.08. The slide rule (cost equal to the
+shortfall) would give w ≈ 190, so the touchdown rule is used instead: at 45°
+off the cost equals one step of maximum tracking reward (5), which gives
+w ≈ 18, rounded to 20. At w = 20 that policy would pay 0.22 per window step on
+average and at most 2.9.
+
 ### Comparison protocol (2026-11-23)
 
 Results: [`results-2026-11-23.md`](results-2026-11-23.md).
