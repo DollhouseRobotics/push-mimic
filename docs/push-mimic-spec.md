@@ -162,6 +162,20 @@ term about 0.2 per window step, a tenth of the shortfall: 0.2 / 0.12 ≈ 1.7
 and 0.2 / 1.95 ≈ 0.1. At the 15° deadband that policy's tilt cost is under
 1e-4, so the 5° arm is the one that changes the objective.
 
+Outcome (seed 1, [results](results-2026-11-23.md#slide-only-and-survey-ablations-2026-11-26)):
+the momentum cost and the 5° deadband are the candidates to keep; the margin
+reward is not. The clean curriculum's thresholds are miscalibrated: the
+training slide outcome sums every planted foot over the window, single
+support included, and averages about 0.21 m, so the 5 cm limit never passes
+and the 15° yaw limit fails often. That run sampled cells uniformly. Set the
+`CLEAN_*` thresholds from the training outcome distributions before using it.
+
+Slide-only (experiment, 2026-11-26): `--recipe touchdown --set
+push_touchdown_weight=0 push_track_touchdown_weight=0` keeps the foot-slide
+costs and drops the touchdown costs. At seed 1 it matched `touchdown` on
+touchdowns, slide and landing distance, so the touchdown cost is not needed
+for this tracker.
+
 ### Comparison protocol (2026-11-23)
 
 Results: [`results-2026-11-23.md`](results-2026-11-23.md).
