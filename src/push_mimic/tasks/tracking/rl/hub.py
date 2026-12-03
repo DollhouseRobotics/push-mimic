@@ -18,6 +18,11 @@ import time
 from pathlib import Path
 
 from huggingface_hub import HfApi, hf_hub_download, snapshot_download
+from huggingface_hub.utils import (
+  EntryNotFoundError,
+  RepositoryNotFoundError,
+  RevisionNotFoundError,
+)
 
 ORG = "dollhouserobotics"
 
@@ -133,13 +138,10 @@ class HubCheckpoints:
   def fetch_latest(self, dest: Path) -> Path | None:
     """Download and verify the latest completed checkpoint; None if the run has none."""
     try:
-      latest = json.loads(
-        Path(hf_hub_download(self.repo_id, "latest.json", revision=self.branch)).read_text()
-      )
-    except Exception as error:
-      if "404" in str(error) or "EntryNotFound" in type(error).__name__:
-        return None
-      raise
+      path = hf_hub_download(self.repo_id, "latest.json", revision=self.branch)
+    except (EntryNotFoundError, RevisionNotFoundError, RepositoryNotFoundError):
+      return None  # a new run: no branch or no completed checkpoint yet
+    latest = json.loads(Path(path).read_text())
     prefix, payload = latest["path"], latest["payload_revision"]
     json.loads(
       Path(
