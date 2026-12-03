@@ -176,6 +176,14 @@ costs and drops the touchdown costs. At seed 1 it matched `touchdown` on
 touchdowns, slide and landing distance, so the touchdown cost is not needed
 for this tracker.
 
+tilt5-nocp (experiment, 2026-12-03): `--recipe capture-point --set
+push_tilt_deadband_deg=5 push_step_weight=0 push_capture_weight=0` keeps the
+tilt, settle, recovery-window and re-anchoring terms of cp-tilt5 and drops the
+capture-point rewards. At seed 1, 8,000 updates, it did not reach the
+pre-registered stop rule (250 N touchdowns 2.53–2.72 against ≤ 2.5); slide and
+tilt matched cp-tilt5, landing distance matched slide-only. The capture-point
+reward is what lowers touchdowns and landing distance at 250 N.
+
 ### Comparison protocol (2026-11-23)
 
 Results: [`results-2026-11-23.md`](results-2026-11-23.md).
