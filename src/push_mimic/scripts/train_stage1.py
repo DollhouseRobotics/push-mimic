@@ -9,16 +9,29 @@ Re-running the same command resumes from ``<run-dir>/resume.pt`` and the same
 Miniverse run. Use ``--no-miniverse`` for local metrics and native checkpoints
 only; the run directory retains this mode on resume. Otherwise view the local
 Miniverse run with ``miniverse serve`` on the run directory's parent.
+
+``--hub-run-id ID`` makes every resumable state durable on the private branch
+``run/ID`` of ``--hub-repo`` (lean, without replay; ``rl/hub.py``). A run
+directory without ``resume.pt`` then resumes from that branch's latest verified
+checkpoint, so the same command continues a run on a fresh machine.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import shutil
+import sys
 from pathlib import Path
 
+from push_mimic.tasks.tracking.rl.hub import HubCheckpoints
 from push_mimic.tasks.tracking.rl.stage1_cfg import RECIPES, Stage1Cfg
-from push_mimic.tasks.tracking.rl.stage1_run import Stage1Run, env_device, parse_overrides
+from push_mimic.tasks.tracking.rl.stage1_run import (
+  Stage1Run,
+  env_device,
+  parse_overrides,
+  provenance,
+)
 
 
 def main() -> None:
@@ -30,7 +43,22 @@ def main() -> None:
   p.add_argument("--recipe", choices=sorted(RECIPES), help="compared training recipe")
   p.add_argument("--set", nargs="*", default=[], help="Stage1Cfg overrides, key=json")
   p.add_argument("--no-miniverse", action="store_true", help="local-only run without Miniverse")
+  p.add_argument("--hub-run-id", help="durable checkpoints on run/<ID> of --hub-repo")
+  p.add_argument("--hub-repo", default="dollhouserobotics/dollhouse-g1-25dof-push-mimic")
   args = p.parse_args()
+  hub = (
+    HubCheckpoints(args.hub_repo, args.hub_run_id, args.run_dir / "hub-staging")
+    if args.hub_run_id
+    else None
+  )
+  fetched = None
+  if hub is not None and not (args.run_dir / "resume.pt").exists():
+    fetched = hub.fetch_latest(args.run_dir / "hub-download")
+    if fetched is not None:
+      args.run_dir.mkdir(parents=True, exist_ok=True)
+      if not (args.run_dir / "config.json").exists():
+        shutil.copyfile(fetched / "config.json", args.run_dir / "config.json")
+      shutil.copyfile(fetched / "resume.pt", args.run_dir / "resume.pt")
   overrides = (RECIPES[args.recipe] if args.recipe else {}) | parse_overrides(args.set)
   config_path = args.run_dir / "config.json"
   if config_path.exists():  # resume: the stored configuration is authoritative
@@ -50,6 +78,21 @@ def main() -> None:
   run = Stage1Run(
     cfg, args.motions, args.run_dir, args.device, args.run_dir.name, args.no_miniverse
   )
+  if hub is not None:
+    if fetched is None and not (args.run_dir / "resume.pt").exists():  # new run
+      prov = provenance(cfg, args.motions, args.device, run.examples_names)
+      prov["hardware"] = {k: v for k, v in prov.get("hardware", {}).items() if k != "host"}
+      hub.start(
+        prov
+        | {
+          "run_id": args.hub_run_id,
+          "model_repository": args.hub_repo,
+          "run_branch": hub.branch,
+          "resume_command": " ".join(["push-mimic-train", *sys.argv[1:]]),
+          "omitted_state": "replay buffer; resume refills it by collection",
+        }
+      )
+    run.hub = hub
   print(
     json.dumps(
       {

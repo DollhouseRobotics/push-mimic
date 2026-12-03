@@ -275,6 +275,7 @@ class Stage1Run:
         cfg.export_workers, mp_context=CTX, initializer=export_worker_init, initargs=(2,)
       )
     self.exports: list[Future] = []
+    self.hub = None  # HubCheckpoints, set by the train script for durable checkpoints
 
   def _standing_poses(self) -> list[dict]:
     """Standing-evaluation poses, chosen once from the corpus and fixed in the run dir."""
@@ -345,8 +346,24 @@ class Stage1Run:
       self.trainer.probe_tick()
     path = self.run_dir / "resume.pt"
     tmp = path.with_suffix(".tmp")
-    torch.save(self.trainer.resumable_state(), tmp)
+    state = self.trainer.resumable_state()
+    torch.save(state, tmp)
     tmp.replace(path)
+    if self.hub is not None:  # durable lean copy on the run branch, synchronous
+      step, t0 = self.trainer.iteration, time.time()
+      lean = self.hub.staging / "resume.pt"
+      lean.parent.mkdir(parents=True, exist_ok=True)
+      torch.save(state | {"replay": None}, lean)
+      size = lean.stat().st_size
+      payload = self.hub.publish(
+        step, {"resume.pt": lean, "config.json": self.run_dir / "config.json"}
+      )
+      lean.unlink()
+      print(
+        f"[hub] verified step {step} at {payload[:10]} on {self.hub.branch} "
+        f"({size / 1e6:.0f} MB, {time.time() - t0:.0f} s)",
+        flush=True,
+      )
 
   def policy_checkpoint(self) -> None:
     """Save the native tracker, then export, check and publish it; metrics

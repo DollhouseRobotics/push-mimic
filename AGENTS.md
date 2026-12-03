@@ -36,6 +36,152 @@ step, so a slow CPU leaves the GPU waiting.
   evaluations on a many-core host or accept the longer wall time.
 - Record the host CPU with the GPU in every validation and run report.
 
+## Vast.ai compute efficiency and spot training
+
+Treat GPU hours, disk hours and network bandwidth as explicit budget items.
+Every training run on Vast must assume the `saving-training-artifacts` skill
+(`DollhouseRobotics/skills/saving-training-artifacts`) is active alongside
+Miniverse: private Hugging Face storage under `dollhouserobotics` is the
+durable home for resumable checkpoints and run logs; Vast local disks are
+ephemeral working copies, not backups. (Imported from gpc-mjlab `main`
+`c26df3f`, adapted to this repository.)
+
+In push-mimic, `push-mimic-train --hub-run-id RUN_ID` implements the
+checkpoint protocol below (`tasks/tracking/rl/hub.py`): each resumable state
+(every `resume_interval` updates, about 8 minutes on a desktop-Ryzen RTX 5090)
+is uploaded without its replay buffer to `run/RUN_ID` of
+`dollhouserobotics/dollhouse-g1-25dof-push-mimic`, verified, and pointed to by
+`latest.json`. Rerunning the same command in a run directory without
+`resume.pt`, including on a new machine, resumes from that checkpoint and
+refills replay by collection.
+
+### Pricing tier and offer filters
+
+- Default to **interruptible (spot/bid)** instances (`vastai search offers -b`
+  and `vastai create instance --bid_price`) for experimental runs, ablations,
+  sweeps, multi-seed runs and short validations (< 12 h). Bid
+  `1.15 × min_bid`, capped at `≤ 0.70 ×` the offer's on-demand `dph_base`.
+- Reserve **on-demand** instances for long (> 12 h) canonical full-corpus runs
+  or deadline-critical runs where preemption recovery outweighs the ~30%
+  discount. Do not use Vast reserved (`prepay`) contracts for ephemeral
+  experiments.
+- Apply the CPU preference in [Training hosts](#training-hosts) within these
+  filters and ceilings.
+- Filter every Vast offer on total hourly cost, storage rate and bandwidth
+  rate, not GPU base price alone:
+  - Verified hosts with `reliability > 0.98`, `inet_down > 500`, `inet_up > 200`.
+  - Storage cap: `storage_cost <= 0.25` ($/GB-month). Right-size `--disk` to
+    workload need (**60–80 GB** for single-GPU runs; **100–120 GB** only for
+    multi-run hosts or Stage 1 → Stage 2 reuse; never default to 200 GB).
+  - Bandwidth cap: `inet_down_cost <= 0.005` and `inet_up_cost <= 0.005` ($/GB)
+    to avoid $0.012–$0.04/GB ingress/egress surcharges.
+  - `dph_total` ceilings (with right-sized disk):
+    - `1× RTX 4090`: `≤ $0.35/h` spot, `≤ $0.45/h` on-demand.
+    - `1× RTX 5090`: `≤ $0.55/h` spot, `≤ $0.68/h` on-demand.
+  - For sweeps (> 4 concurrent runs), stagger launches or pack 2–4 independent
+    1-GPU runs onto a `2×`/`4×` host rather than bidding into `$0.75–$1.00/h`
+    scarcity tiers.
+
+### Hardware right-sizing and host reuse
+
+- Stage 1 tracker training at 4096 environments (peaks ~28.5 GB VRAM): `1× RTX 5090`.
+- Contact-quality CPU evaluation: run on spare training-host CPUs or spin up
+    a CPU host briefly to batch-score saved checkpoints, then destroy it; do
+    not keep a dedicated eval host idle between checkpoints.
+- Reuse an already-provisioned host across sequential stages (e.g. Stage 1 →
+  Stage 2) or sequential seeds to avoid repeating 20–50 GB image/dataset pulls.
+
+### Continuous Hugging Face resume uploads
+
+Follow `saving-training-artifacts` from the start of every training run so any
+preempted spot can resume cleanly on a different machine:
+
+- Before launching expensive work, create or reuse the private
+  `dollhouserobotics/<model-family>` model repository (`private=True`, verified
+  via `repo_info(...).private is True`) and create a dedicated `run/<run-id>`
+  branch from a lightweight initialization revision. Upload `run.json` (code
+  commit, resolved config, seeds, pinned dataset SHAs, resume command) and
+  never push run checkpoints to `main`.
+- Upload every completed resumable checkpoint from the training process or a
+  supervised uploader on the training machine — never rely on an end-of-run
+  shell command or an agent check. Target **at most 10 minutes** between
+  durable remote checkpoints (save + upload time), and record any larger
+  recovery window and its reason.
+- Keep remote resumable checkpoints lean: exclude the multi-GB reconstructible
+  replay buffer from Hugging Face uploads and refill replay on resume through
+  the trainer's collection path; only include replay state when demonstrably
+  required or explicitly requested, and document the reason and upload size.
+- Follow the `saving-training-artifacts` commit protocol: upload an immutable
+  snapshot with SHA-256 manifest to `checkpoints/step-<zero-padded-step>/` on
+  `revision="run/<run-id>"`, verify remote metadata at the payload commit SHA,
+  publish `complete.json`, and only then advance `latest.json`. Sync closed
+  logs, Miniverse metric segments and rollout renders to the project's private
+  Storage Bucket under `runs/<run-id>/` during training.
+- Exercise save → upload → download → resume (verifying restored step and
+  optimizer state) on a short run before launching a long spot campaign.
+
+### Spot preemption, failover heuristics and strict destruction
+
+Preempted Vast spot instances transition to `stopped`: **disk billing continues
+every hour**, and if the bid later re-wins, the host restarts and bills GPU
+again. Use these heuristics to decide automatically between waiting, bumping a
+bid, and migrating to a new spot:
+
+1. **Check account balance first (`vastai show user`):** if credit is near
+   `balance_threshold`, stop and report to the user rather than churning hosts.
+2. **Switch to a new spot immediately (0 min wait)** if any of the following
+   hold:
+   - The host is `offline`, errored, or fails to reach SSH/running within
+     **10 minutes** of creation.
+   - The machine was taken by an **on-demand renter** (a bid bump cannot
+     preempt on-demand) or its current `min_bid` exceeds your bid ceiling
+     (`min(0.70 × on-demand dph_base, stage dph_total ceiling)`).
+   - The instance has already been preempted **≥ 2 times in the past 2 hours**
+     (unstable or high-contention host).
+   - The instance has been stopped for **≥ 5 minutes** and a verified
+     replacement spot offer matching our disk/bandwidth caps is available now
+     at `≤ current_bid + $0.03/h` (migration + HF resume costs ~$0.10–$0.15
+     and beats waiting on a stalled host).
+3. **Allow at most one bid bump** only when outbid by another spot renter on an
+   otherwise healthy machine and `new_bid` stays within both `≤ 1.25 ×` your
+   initial bid and the bid ceiling. Use `vastai change bid` and wait at most
+   **5 minutes** for `actual_status == "running"`; otherwise switch.
+4. **Hard wait ceiling — switch unconditionally after 10–15 minutes stopped:**
+   never let a preempted spot sit stopped waiting more than **10 minutes** for
+   short runs (< 4 h) or **15 minutes** for longer runs.
+5. **No cheap spot supply fallback:** if two consecutive offer checks (~5 min
+   apart) find no verified spot under the spot ceiling, stagger non-urgent
+   sweeps or fall back to a capped on-demand offer rather than overbidding.
+
+**Mandatory destroy-before-switch protocol (prevents double billing and branch races):**
+
+1. Confirm the latest verified checkpoint on `revision="run/<run-id>"` by
+   reading `latest.json` and its `complete.json` marker on Hugging Face. Only
+   pull from the stopped instance via `vastai copy` if > 10 minutes of unpushed
+   progress exists and the host is reachable; otherwise resume from Hugging
+   Face.
+2. **Destroy the old instance BEFORE creating the replacement:** run
+   `vastai destroy instance <old_id>` and verify via `vastai show instances --raw`
+   that `<old_id>` is completely gone before calling `vastai create instance`.
+   Never leave an old spot `stopped` (it will keep billing disk and can revive
+   later to burn GPU and race on `run/<run-id>`, violating the
+   one-coordinator-per-branch rule).
+3. Launch the replacement with `--cancel-unavail`, an explicit `--label`
+   (`pm-stage1-<run-id>`; never reuse other projects' `gpc-*` prefixes), and an idempotent `--onstart-cmd` that pulls the
+   exact commit SHA from `latest.json` on `revision="run/<run-id>"`, verifies
+   checksums and resumes training on the same branch. Verify the replacement
+   reaches `running` and advances past the restored step.
+
+### General instance hygiene
+
+- **Destroy, never leave stopped:** copy any remaining artifacts to Hugging
+  Face / local storage and run `vastai destroy instance` immediately when a run
+  finishes, plateaus or fails.
+- Audit `vastai show instances` at the start and end of every Vast session to
+  catch orphaned or stopped hosts.
+- Set explicit iteration, wall-clock or plateau stop rules before launching,
+  and never run unmonitored multi-day jobs without a hard stop cap.
+
 ## Architecture
 
 Depend on MJLab as an external, pinned dependency. Do not vendor or fork its
@@ -210,4 +356,8 @@ first evaluation. Do not commit that scenario as unit-test code.
 Before reporting completion, provide the executed validation commands and
 decisive results, link the evidence and disclose limitations. State whether
 work is local, committed or pushed. Keep generated run output out of Git and
-never claim a successful training run from documentation-only changes.
+never claim a successful training run from documentation-only changes. When
+Vast compute was used, report total cost, confirm that finished or replaced
+instances are destroyed (`vastai show instances`), and list the Hugging Face
+model repository, `run/<run-id>` branch, bucket prefix and last verified
+checkpoint commit SHA.

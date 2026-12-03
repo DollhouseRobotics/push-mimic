@@ -1410,7 +1410,8 @@ class Stage1Trainer:
     self.opt_critic.load_state_dict(state["opt_critic"])
     self._device_lr()
     self.sampler.load_state_dict(state["sampler"])
-    self.replay.load_state_dict(state["replay"])
+    if state["replay"] is not None:  # lean (Hugging Face) states omit replay
+      self.replay.load_state_dict(state["replay"])
     self.iteration, self.vector_steps = state["iteration"], state["vector_steps"]
     self._log_clock, self._log_iteration = time.perf_counter(), self.iteration
     self.normalizers_fitted = state["normalizers_fitted"]
@@ -1423,6 +1424,8 @@ class Stage1Trainer:
     # with fresh episode ids so no replay window crosses the gap.
     self.train_env.next_episode_id = state["next_episode_id"]
     self.train_env.reset()
+    if state["replay"] is None:  # refill replay as at the start, with the restored policy
+      self.collect(self.cfg.initial_fill_steps, self.cfg.action_noise_std)
 
 
 def _grad_norm(params) -> float:
