@@ -174,7 +174,9 @@ Slide-only (experiment, 2026-11-26): `--recipe touchdown --set
 push_touchdown_weight=0 push_track_touchdown_weight=0` keeps the foot-slide
 costs and drops the touchdown costs. At seed 1 it matched `touchdown` on
 touchdowns, slide and landing distance, so the touchdown cost is not needed
-for this tracker.
+for this tracker. A second seed (2026-12-04) reproduced its push and tracking
+results, and its standing heading drift was 3° against seed 1's 20°, so the
+drift belongs to seed 1. Slide-only is the recommended push recipe.
 
 tilt5-nocp (experiment, 2026-12-03): `--recipe capture-point --set
 push_tilt_deadband_deg=5 push_step_weight=0 push_capture_weight=0` keeps the
