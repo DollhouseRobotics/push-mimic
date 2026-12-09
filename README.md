@@ -61,7 +61,7 @@ seed reproduced it within about 0.25 touchdowns and 0.03 m of slide.
 Arms-down standing pose, 250 N pushes in 4 directions × 8 headings
 (32 rollouts), 0.2 s each, in native MuJoCo at update 8,000, one seed per
 policy. Clean tracking is the contact-quality pass rate over the 7,180
-ten-second windows of the 15-hour corpus.
+ten-second windows of the training motion.
 
 | Policy | Falls | Touchdowns | Planted-foot slide (m) | Landing to capture point (m) | Peak torso tilt | Clean tracking |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -94,15 +94,10 @@ uv sync --extra cpu     # CPU-only tools
 
 ## Data
 
-```bash
-uv run push-mimic-prepare-motions --datasets bones-15h-basic \
-  --source data/src --output data/motions
-```
-
-This downloads `dollhouserobotics/dollhouse-g1-bones-15hrs-basic` from
-Hugging Face (`HF_TOKEN`), retargets it into the prepared motion library and
-writes `data/motions/manifest.json`. The runs above used revision `940f7173`.
-The dataset is private.
+The runs above trained on about 15 hours of human motion from
+[BONES-SEED](https://bones.studio/datasets/seed), retargeted to the Dollhouse
+G1. The motion data is not distributed with this repository. Training and
+evaluation read a prepared motion library from `data/motions`.
 
 ## Train
 
